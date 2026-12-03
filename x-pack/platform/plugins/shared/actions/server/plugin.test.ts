@@ -31,7 +31,9 @@ import type {
   PluginSetupContract,
   PluginStartContract,
 } from './plugin';
+import { asSpaceId } from '@kbn/core-spaces-common';
 import { ActionsPlugin } from './plugin';
+import { DEPLOYMENT_SERVICE_DRAFT } from './lib/agent_extensions/custom_connector_types/deployment_service_draft';
 import {
   ACTIONS_CONNECTOR_CATALOG_ENABLED_FLAG,
   AlertHistoryEsIndexConnectorId,
@@ -829,6 +831,10 @@ describe('Actions Plugin', () => {
 
       const getTypeIds = (pluginStart: PluginStartContract) => pluginStart.getAllTypes();
 
+      // Every node polls for the custom connector types other nodes approved, so one timer
+      // outlives the catalog load for as long as the plugin runs.
+      const CUSTOM_TYPE_SYNC_TIMER_COUNT = 1;
+
       describe('config on', () => {
         it('knows in-tree types only before ready, and the spec type after', async () => {
           seedCatalog();
@@ -1074,7 +1080,7 @@ describe('Actions Plugin', () => {
 
           await jest.advanceTimersByTimeAsync(1);
           expect(ready.settled).toBe(true);
-          expect(jest.getTimerCount()).toBe(0);
+          expect(jest.getTimerCount()).toBe(CUSTOM_TYPE_SYNC_TIMER_COUNT);
         });
 
         it('does not wait and creates no timer when the catalog config is off, even with the feature flag on', async () => {
@@ -1105,7 +1111,7 @@ describe('Actions Plugin', () => {
 
           expect(request.settled).toBe(true);
           expect(getTypeIds(pluginStart)).toContain(SPEC_TYPE_ID);
-          expect(jest.getTimerCount()).toBe(0);
+          expect(jest.getTimerCount()).toBe(CUSTOM_TYPE_SYNC_TIMER_COUNT);
         });
 
         it('clears the timer on stop()', async () => {
@@ -1117,6 +1123,87 @@ describe('Actions Plugin', () => {
           await jest.advanceTimersByTimeAsync(0);
 
           expect(jest.getTimerCount()).toBe(0);
+        });
+      });
+
+      describe('custom connector types', () => {
+        const approvedRecord = (spaceId: string) => ({
+          connectorId: '.custom-deploy',
+          version: '1.0',
+          spaceId,
+          yaml: DEPLOYMENT_SERVICE_DRAFT,
+          status: 'approved',
+          proposedAt: '2026-12-03T10:00:00.000Z',
+        });
+
+        beforeEach(() => {
+          jest.useFakeTimers();
+          getEsClient().get.mockResolvedValue({ found: false });
+        });
+
+        afterEach(() => {
+          jest.useRealTimers();
+        });
+
+        it('registers a type approved on another node at start, limited to its space', async () => {
+          getEsClient().search.mockResolvedValue({
+            hits: { hits: [{ _source: approvedRecord('space-a') }] },
+          });
+          await setupPlugin();
+
+          const pluginStart = plugin.start(coreStart, pluginsStart);
+          await jest.advanceTimersByTimeAsync(0);
+
+          expect(getTypeIds(pluginStart)).toContain('.custom-deploy');
+          const inSpace = async (spaceId: string) =>
+            (
+              await (
+                await pluginStart.getActionsClientWithRequestInSpace(
+                  httpServerMock.createKibanaRequest(),
+                  asSpaceId(spaceId)
+                )
+              ).listTypes()
+            ).map(({ id }) => id);
+          expect(await inSpace('space-a')).toContain('.custom-deploy');
+          expect(await inSpace('space-b')).not.toContain('.custom-deploy');
+        });
+
+        it('picks up a type that is approved after start on the next poll', async () => {
+          getEsClient().search.mockResolvedValue({ hits: { hits: [] } });
+          await setupPlugin();
+          const pluginStart = plugin.start(coreStart, pluginsStart);
+          await jest.advanceTimersByTimeAsync(0);
+          expect(getTypeIds(pluginStart)).not.toContain('.custom-deploy');
+
+          getEsClient().search.mockResolvedValue({
+            hits: { hits: [{ _source: approvedRecord('default') }] },
+          });
+          await jest.advanceTimersByTimeAsync(60_000);
+
+          expect(getTypeIds(pluginStart)).toContain('.custom-deploy');
+        });
+
+        it('keeps polling after a failed read', async () => {
+          getEsClient().search.mockRejectedValueOnce(new Error('cluster down'));
+          getEsClient().search.mockResolvedValue({
+            hits: { hits: [{ _source: approvedRecord('default') }] },
+          });
+          await setupPlugin();
+          const pluginStart = plugin.start(coreStart, pluginsStart);
+          await jest.advanceTimersByTimeAsync(0);
+          expect(getTypeIds(pluginStart)).not.toContain('.custom-deploy');
+
+          await jest.advanceTimersByTimeAsync(60_000);
+
+          expect(getTypeIds(pluginStart)).toContain('.custom-deploy');
+        });
+
+        it('does nothing when the catalog config is off', async () => {
+          await setupPlugin(undefined, { catalogEnabled: false });
+          plugin.start(coreStart, pluginsStart);
+          await jest.advanceTimersByTimeAsync(60_000);
+
+          expect(getEsClient().search).not.toHaveBeenCalled();
         });
       });
 

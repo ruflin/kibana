@@ -10,6 +10,10 @@ import { defineSkillType } from '@kbn/agent-builder-server/skills/type_definitio
 import type { PluginStartContract as ActionsPluginStart } from '@kbn/actions-plugin/server';
 import { createListConnectorTypesTool } from './list_connector_types';
 import { createProposeConnectorTool } from './propose_connector';
+import {
+  createProposeConnectorTypeTool,
+  createValidateConnectorTypeDraftTool,
+} from './draft_connector_type';
 
 interface ConnectorAuthoringSkillDeps {
   getActionsStart: () => Promise<ActionsPluginStart>;
@@ -48,6 +52,8 @@ Never ask the user to paste API keys, tokens, passwords, or webhook URLs into th
 
 - **list_connector_types** — Enumerate the connector types that can be set up, with their ids, descriptions and auth methods. Results are paged (\`limit\`, \`offset\`, \`next_offset\`); sub-actions are only returned with \`include_tool_actions\`. Call this BEFORE \`propose_connector\`.
 - **propose_connector** — Render an inline setup card for a chosen connector type. Returns an \`attachment_id\` for \`<render_attachment>\`.
+- **validate_connector_type_draft** — Check a drafted connector type definition (YAML) without storing it. Returns every problem found.
+- **propose_connector_type** — Store a valid draft as pending. A user has to approve it; you cannot.
 
 ## Workflow
 
@@ -63,6 +69,20 @@ Never ask the user to paste API keys, tokens, passwords, or webhook URLs into th
 
 5. **Continue after setup.** Once the user completes the form, the connector is added to this agent automatically if they have permission to edit agents — you do not need to ask for its id or add it yourself. If you cannot call it afterwards, it was not added; tell the user it must be added to the agent's connectors. On a later turn, confirm it's connected and proceed with the task. Use the \`connector-discovery\` skill (\`list_connectors\`, \`get_connector_sub_actions\`) if you need its sub-actions; the connector tools handle any authorization prompts. If it was not \`available_in_chat\`, confirm it's connected and remind the user it's ready to use in a Workflow, since you cannot call it yourself.
 
+## When no connector type exists: draft one
+
+Use this only for a service that has no connector type in \`list_connector_types\`, such as an in-house service with an HTTP API. Ask the user for the API base URL and what the agent needs from it, and read the API documentation they point you to. Never ask for credentials; the user enters them when they create the connector.
+
+1. **Write the definition** in YAML (\`schemaVersion: 1\`). A custom connector type must follow these rules, or validation fails:
+   - \`id\` starts with \`.custom-\` and uses lowercase letters, digits, \`_\` and \`-\`, for example \`.custom-deploy\`.
+   - \`metadata.minimumLicense\` is \`gold\`, \`platinum\` or \`enterprise\`; \`metadata.supportedFeatureIds\` is \`agentBuilder\` and, when workflows should use it too, \`workflows\`. No icon.
+   - \`config\` has a \`baseUrl\` property (\`type: string\`, \`format: uri\`, \`meta.validate.allowedHosts: true\`), and every request starts from it: \`url: "{{ config.baseUrl }}/path"\`, or \`baseUrl: "{{ config.baseUrl }}"\` with \`path\`. A fixed host is not allowed, so credentials can only go to the host the user entered.
+   - Only \`GET\` requests and \`read\` scope for now. Include a \`test\` request that checks the connection.
+   - \`auth.types\` lists a shared auth type such as \`bearer\` or \`api_key_header\`.
+   - Each action has a description, a JSON Schema \`input\` and one \`request\`. Set \`isTool: true\` for the ones you want agents to call.
+2. Call **validate_connector_type_draft**. Fix every problem it lists and call it again until \`valid\` is true.
+3. Call **propose_connector_type**. Tell the user the type is waiting for their approval, which gives it to this space only, and that they create the connector with the URL and key once it is approved. An approved type cannot change: a new version is proposed under a new id.
+
 ## Example
 
 User: "All our services live in one GitHub monorepo."
@@ -76,5 +96,7 @@ User: "All our services live in one GitHub monorepo."
     getInlineTools: () => [
       createListConnectorTypesTool({ getActionsStart }),
       createProposeConnectorTool({ getActionsStart }),
+      createValidateConnectorTypeDraftTool({ getActionsStart }),
+      createProposeConnectorTypeTool({ getActionsStart }),
     ],
   });

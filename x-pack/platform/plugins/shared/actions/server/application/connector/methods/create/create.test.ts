@@ -81,6 +81,7 @@ const getAxiosInstanceWithAuth = jest.fn();
 const actionTypeRegistry: ActionTypeRegistry = {
   get: jest.fn(),
   has: jest.fn(),
+  ensureAvailableInSpace: jest.fn(),
   getSpec: jest.fn(),
   isSpecActionType: jest.fn().mockReturnValue(false),
   isSystemActionType: jest.fn().mockReturnValue(false),
@@ -1530,6 +1531,50 @@ describe('create()', () => {
           },
         })
       ).rejects.toThrow('Action type not found');
+    });
+
+    test('refuses a connector type that belongs to another space before it writes anything', async () => {
+      (actionTypeRegistry.has as jest.Mock).mockReturnValueOnce(true);
+      (actionTypeRegistry.ensureAvailableInSpace as jest.Mock).mockImplementationOnce(() => {
+        throw Boom.badRequest('Action type ".custom-deploy" is not registered.');
+      });
+
+      await expect(
+        create({
+          context: { ...mockContext, spaceId: asSpaceId('space-b') },
+          action: {
+            name: 'my name',
+            actionTypeId: '.custom-deploy',
+            config: {},
+            secrets: {},
+          },
+        })
+      ).rejects.toThrow('Action type ".custom-deploy" is not registered.');
+
+      expect(actionTypeRegistry.ensureAvailableInSpace).toHaveBeenCalledWith(
+        '.custom-deploy',
+        'space-b'
+      );
+      expect(unsecuredSavedObjectsClient.create).not.toHaveBeenCalled();
+    });
+
+    test('checks the space of the request, the default one when there is none', async () => {
+      (actionTypeRegistry.has as jest.Mock).mockReturnValueOnce(true);
+      (actionTypeRegistry.ensureAvailableInSpace as jest.Mock).mockImplementationOnce(() => {
+        throw Boom.badRequest('not available');
+      });
+
+      await expect(
+        create({
+          context: mockContext,
+          action: { name: 'my name', actionTypeId: '.custom-deploy', config: {}, secrets: {} },
+        })
+      ).rejects.toThrow('not available');
+
+      expect(actionTypeRegistry.ensureAvailableInSpace).toHaveBeenCalledWith(
+        '.custom-deploy',
+        'default'
+      );
     });
 
     test('throws when config validation fails', async () => {

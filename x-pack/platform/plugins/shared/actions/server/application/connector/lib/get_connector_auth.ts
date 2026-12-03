@@ -33,8 +33,11 @@ export async function getConnectorAuth(
   connectorId: string,
   {
     onActionType,
+    beforeSecrets,
   }: {
     onActionType?: (actionType: ActionType, actionTypeId: string) => void;
+    /** Runs once the user is authorized and before any secret is read, so it can refuse without a read. */
+    beforeSecrets?: (actionTypeId: string) => Promise<void>;
   } = {}
 ): Promise<ResolvedConnectorAuth> {
   const {
@@ -91,6 +94,8 @@ export async function getConnectorAuth(
   if (!isConnectorOutboundActionsEnabled({ actionTypeId: actionTypeId!, config })) {
     throw Boom.badRequest(OUTBOUND_ACTIONS_DISABLED_MESSAGE);
   }
+
+  await beforeSecrets?.(actionTypeId!);
 
   const inMemoryAction = inMemoryConnectors.find(
     (inMemoryConnector) => inMemoryConnector.id === connectorId

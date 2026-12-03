@@ -34,6 +34,7 @@ import { ensureNotKibanaManagedAuthType } from '../../../../lib/ensure_not_kiban
 import { inferAuthMode } from '../../../../lib/infer_auth_mode';
 import { resolveConnectorSpecVersion } from '../../../../lib/resolve_connector_spec_version';
 import { validateConnectorId } from '../../../../../common/validate_connector_id';
+import { getContextSpaceId } from '../../../../lib/agent_extensions';
 import {
   invalidateStoredConnectorEventIdentity,
   mintInboundEventIdentityAttributes,
@@ -126,6 +127,11 @@ async function createConnector({
         },
       })
     );
+  }
+
+  // A custom connector type belongs to the space where a user approved it.
+  if (context.actionTypeRegistry.has(actionTypeId)) {
+    context.actionTypeRegistry.ensureAvailableInSpace(actionTypeId, getContextSpaceId(context));
   }
 
   ensureNotKibanaManagedAuthType({ actionTypeId, secrets, config });

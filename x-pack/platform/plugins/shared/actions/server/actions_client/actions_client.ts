@@ -37,6 +37,26 @@ import { update } from '../application/connector/methods/update';
 import { rotateInboundIngress } from '../application/connector/methods/rotate_inbound_ingress';
 import { listTypes } from '../application/connector/methods/list_types';
 import { create } from '../application/connector/methods/create';
+import {
+  decideCustomConnectorType,
+  getConnectorAgentSettings,
+  listCustomConnectorTypes,
+  proposeConnectorUserContext,
+  proposeCustomConnectorType,
+  resolveConnectorUserContextProposal,
+  updateConnectorAgentSettings,
+  validateCustomConnectorType,
+  writeConnectorMemory,
+} from '../application/connector/methods/agent_extensions';
+import { getContextSpaceId } from '../lib/agent_extensions';
+import type {
+  AgentExtensions,
+  ConnectorAgentSettings,
+  ConnectorAgentSettingsInput,
+  CustomConnectorDraftCheck,
+  CustomConnectorTypeRecord,
+  CustomConnectorTypeStatus,
+} from '../lib/agent_extensions';
 import { execute } from '../application/connector/methods/execute';
 import type {
   GetGlobalExecutionKPIParams,
@@ -133,6 +153,7 @@ export interface ConstructorOptions {
   getCurrentUserProfileId?: (request: KibanaRequest) => Promise<string | undefined>;
   evictClientPool?: (connectorId: string) => Promise<void>;
   securityService?: SecurityServiceStart;
+  agentExtensions?: AgentExtensions;
 }
 
 export interface ActionsClientContext {
@@ -164,6 +185,7 @@ export interface ActionsClientContext {
   getCurrentUserProfileId?: (request: KibanaRequest) => Promise<string | undefined>;
   evictClientPool?: (connectorId: string) => Promise<void>;
   securityService?: SecurityServiceStart;
+  agentExtensions?: AgentExtensions;
 }
 
 const noop = async (_request: KibanaRequest): Promise<string | undefined> => undefined;
@@ -198,6 +220,7 @@ export class ActionsClient {
     getCurrentUserProfileId,
     evictClientPool,
     securityService,
+    agentExtensions,
   }: ConstructorOptions) {
     this.context = {
       logger,
@@ -226,6 +249,7 @@ export class ActionsClient {
       getCurrentUserProfileId: getCurrentUserProfileId ?? noop,
       evictClientPool,
       securityService,
+      agentExtensions,
     };
   }
 
@@ -593,6 +617,10 @@ export class ActionsClient {
 
     const result = await this.context.unsecuredSavedObjectsClient.delete('action', id);
 
+    // After the connector delete, so a failed delete keeps a working connector. A new connector
+    // created with the same id must not inherit the access rules, context and memory of this one.
+    await this.deleteAgentSettings(id);
+
     // After the connector delete, so a failed delete keeps a working connector. Not limited to
     // types that publish keys: an import can change the stored actionTypeId.
     if (this.context.connectorSigningKeysEnabled) {
@@ -639,6 +667,16 @@ export class ActionsClient {
     );
 
     return result;
+  }
+
+  private async deleteAgentSettings(id: string) {
+    try {
+      await this.context.agentExtensions?.settings.remove(getContextSpaceId(this.context), id);
+    } catch (e) {
+      this.context.logger.error(
+        `Failed to delete the agent settings of connector "${id}": ${e.message}`
+      );
+    }
   }
 
   private async deleteConnectorAuthTokens(id: string, authMode?: AuthMode) {
@@ -691,6 +729,91 @@ export class ActionsClient {
     sandboxCapableOnly = false,
   }: ListTypesParams = {}): Promise<ConnectorType[]> {
     return listTypes(this.context, { featureId, includeSystemActionTypes, sandboxCapableOnly });
+  }
+
+  /**
+   * What the user lets agents do with a connector, and what it has learned. Without stored
+   * settings this is the access that existed before the settings.
+   */
+  public async getAgentSettings({ id }: { id: string }): Promise<ConnectorAgentSettings> {
+    return getConnectorAgentSettings(this.context, id);
+  }
+
+  /** The user sets what agents may do with a connector. Keeps memory and a pending proposal. */
+  public async updateAgentSettings({
+    id,
+    settings,
+  }: {
+    id: string;
+    settings: ConnectorAgentSettingsInput;
+  }): Promise<ConnectorAgentSettings> {
+    return updateConnectorAgentSettings(this.context, id, settings);
+  }
+
+  /** An agent replaces what the connector remembers. Fails while learning is off. */
+  public async writeAgentMemory({
+    id,
+    memory,
+  }: {
+    id: string;
+    memory: string;
+  }): Promise<ConnectorAgentSettings> {
+    return writeConnectorMemory(this.context, id, memory);
+  }
+
+  /** An agent proposes new user context, which a user has to approve. Fails while learning is off. */
+  public async proposeAgentUserContext({
+    id,
+    text,
+    reason,
+  }: {
+    id: string;
+    text: string;
+    reason?: string;
+  }): Promise<ConnectorAgentSettings> {
+    return proposeConnectorUserContext(this.context, id, { text, reason });
+  }
+
+  /** A user applies or drops the pending user context proposal. */
+  public async resolveAgentUserContextProposal({
+    id,
+    decision,
+  }: {
+    id: string;
+    decision: 'approve' | 'reject';
+  }): Promise<ConnectorAgentSettings> {
+    return resolveConnectorUserContextProposal(this.context, id, decision);
+  }
+
+  /** Checks a drafted connector type definition without storing it. */
+  public validateCustomConnectorType({ yaml }: { yaml: string }): CustomConnectorDraftCheck {
+    return validateCustomConnectorType(this.context, yaml);
+  }
+
+  /** Stores a drafted connector type as pending. It becomes a type only when a user approves it. */
+  public async proposeCustomConnectorType({
+    yaml,
+  }: {
+    yaml: string;
+  }): Promise<CustomConnectorTypeRecord> {
+    return proposeCustomConnectorType(this.context, yaml);
+  }
+
+  public async listCustomConnectorTypes({
+    status,
+  }: { status?: CustomConnectorTypeStatus } = {}): Promise<CustomConnectorTypeRecord[]> {
+    return listCustomConnectorTypes(this.context, status);
+  }
+
+  /** A user approves or rejects a proposed connector type. Agents do not get a tool for this. */
+  public async decideCustomConnectorType({
+    connectorId,
+    decision,
+  }: {
+    connectorId: string;
+    decision: 'approve' | 'reject';
+  }): Promise<CustomConnectorTypeRecord> {
+    return decideCustomConnectorType(this.context, connectorId, decision);
   }
 
   public isActionTypeEnabled(

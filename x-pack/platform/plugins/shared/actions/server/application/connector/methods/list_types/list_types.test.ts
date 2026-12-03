@@ -110,6 +110,39 @@ describe('listTypes()', () => {
     ]);
   });
 
+  it('hides a connector type that belongs to another space', async () => {
+    mockedLicenseState.isLicenseValidForActionType.mockReturnValue({ isValid: true });
+    actionTypeRegistry.register(getConnectorType());
+    actionTypeRegistry.register(getConnectorType({ id: '.custom-deploy' }));
+    actionTypeRegistry.setSpaceScope('.custom-deploy', 'space-a');
+
+    const inSpace = async (spaceId: string) => {
+      const client = new ActionsClient({
+        logger: loggingSystemMock.create().get(),
+        kibanaIndices: ['.kibana'],
+        scopedClusterClient: elasticsearchServiceMock.createScopedClusterClient(),
+        actionTypeRegistry,
+        authTypeRegistry,
+        unsecuredSavedObjectsClient: savedObjectsClientMock.create(),
+        inMemoryConnectors: [],
+        actionExecutor: actionExecutorMock.create(),
+        bulkExecutionEnqueuer: jest.fn(),
+        request: httpServerMock.createKibanaRequest(),
+        spaceId: spaceId as never,
+        authorization: actionsAuthorizationMock.create() as unknown as ActionsAuthorization,
+        connectorTokenClient: connectorTokenClientMock.create(),
+        getEventLogClient: jest.fn(),
+        encryptedSavedObjectsClient: encryptedSavedObjectsMock.createClient(),
+        isESOCanEncrypt: true,
+        getAxiosInstanceWithAuth: jest.fn(),
+      });
+      return (await client.listTypes()).map(({ id }) => id);
+    };
+
+    expect(await inSpace('space-a')).toEqual(['my-connector-type', '.custom-deploy']);
+    expect(await inSpace('default')).toEqual(['my-connector-type']);
+  });
+
   it('returns only sandbox-capable connector types when asked', async () => {
     mockedLicenseState.isLicenseValidForActionType.mockReturnValue({ isValid: true });
     actionTypeRegistry.register(getConnectorType());

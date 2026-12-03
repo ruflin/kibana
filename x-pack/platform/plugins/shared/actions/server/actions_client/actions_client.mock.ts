@@ -35,6 +35,15 @@ const createActionsClientMock = () => {
     getAxiosInstance: jest.fn(),
     getSandboxCredentials: jest.fn(),
     evictClientPool: jest.fn(),
+    getAgentSettings: jest.fn(),
+    updateAgentSettings: jest.fn(),
+    writeAgentMemory: jest.fn(),
+    proposeAgentUserContext: jest.fn(),
+    resolveAgentUserContextProposal: jest.fn(),
+    validateCustomConnectorType: jest.fn(),
+    proposeCustomConnectorType: jest.fn(),
+    listCustomConnectorTypes: jest.fn(),
+    decideCustomConnectorType: jest.fn(),
   };
   return mocked;
 };

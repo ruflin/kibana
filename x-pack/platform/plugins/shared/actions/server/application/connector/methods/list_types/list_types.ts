@@ -7,6 +7,7 @@
 
 import Boom from '@hapi/boom';
 import type { ActionsClientContext } from '../../../../actions_client';
+import { getContextSpaceId } from '../../../../lib/agent_extensions';
 import type { ConnectorType } from '../../types';
 import { listTypesParamsSchema } from './schemas';
 import type { ListTypesParams } from './types';
@@ -25,9 +26,12 @@ export async function listTypes(
 
   const connectorTypes = context.actionTypeRegistry.list({ featureId, sandboxCapableOnly });
 
-  const filteredConnectorTypes = includeSystemActionTypes
-    ? connectorTypes
-    : connectorTypes.filter((type) => !type.isSystemActionType);
+  const spaceId = getContextSpaceId(context);
+  const filteredConnectorTypes = (
+    includeSystemActionTypes
+      ? connectorTypes
+      : connectorTypes.filter((type) => !type.isSystemActionType)
+  ).filter((type) => context.actionTypeRegistry.isAvailableInSpace(type.id, spaceId));
 
   return filteredConnectorTypes as ConnectorType[];
 }

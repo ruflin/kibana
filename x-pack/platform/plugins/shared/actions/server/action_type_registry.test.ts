@@ -310,6 +310,41 @@ describe('actionTypeRegistry', () => {
     });
   });
 
+  describe('space scope', () => {
+    test('a type without a scope is available in every space', () => {
+      const actionTypeRegistry = new ActionTypeRegistry(actionTypeRegistryParams);
+      actionTypeRegistry.register(getConnectorType());
+
+      expect(actionTypeRegistry.isAvailableInSpace('my-connector-type', 'default')).toBe(true);
+      expect(actionTypeRegistry.isAvailableInSpace('my-connector-type', 'space-a')).toBe(true);
+    });
+
+    test('a scoped type is available only in its space', () => {
+      const actionTypeRegistry = new ActionTypeRegistry(actionTypeRegistryParams);
+      actionTypeRegistry.register(getConnectorType());
+      actionTypeRegistry.setSpaceScope('my-connector-type', 'space-a');
+
+      expect(actionTypeRegistry.isAvailableInSpace('my-connector-type', 'space-a')).toBe(true);
+      expect(actionTypeRegistry.isAvailableInSpace('my-connector-type', 'default')).toBe(false);
+      expect(actionTypeRegistry.isAvailableInSpace('other-type', 'default')).toBe(true);
+    });
+
+    test('ensureAvailableInSpace says "not registered" for another space, like for an unknown type', () => {
+      const actionTypeRegistry = new ActionTypeRegistry(actionTypeRegistryParams);
+      actionTypeRegistry.register(getConnectorType());
+      actionTypeRegistry.setSpaceScope('my-connector-type', 'space-a');
+
+      expect(() =>
+        actionTypeRegistry.ensureAvailableInSpace('my-connector-type', 'space-b')
+      ).toThrowErrorMatchingInlineSnapshot(
+        `"Action type \\"my-connector-type\\" is not registered."`
+      );
+      expect(() =>
+        actionTypeRegistry.ensureAvailableInSpace('my-connector-type', 'space-a')
+      ).not.toThrow();
+    });
+  });
+
   describe('get()', () => {
     test('returns connector type', () => {
       const actionTypeRegistry = new ActionTypeRegistry(actionTypeRegistryParams);
