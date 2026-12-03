@@ -5,6 +5,7 @@
  * 2.0.
  */
 import type { Subscription } from 'rxjs';
+import { exhaustMap, timer } from 'rxjs';
 import { i18n } from '@kbn/i18n';
 import { extractApiKeyIdFromAuthzHeader } from '@kbn/core-security-server';
 import type { PublicMethodsOf, Writable } from '@kbn/utility-types';
@@ -148,6 +149,16 @@ import {
   startConnectorCatalog,
   type ConnectorCatalogHandle,
 } from './lib/connector_catalog';
+import type { AgentExtensions } from './lib/agent_extensions';
+import {
+  createConnectorAgentSettingsService,
+  createConnectorAgentSettingsStorage,
+  createCustomConnectorTypeService,
+  createCustomConnectorTypeStorage,
+} from './lib/agent_extensions';
+
+// How often a node looks for custom connector types that another node approved.
+const CUSTOM_CONNECTOR_TYPE_SYNC_INTERVAL_MS = 60_000;
 
 export interface PluginSetupContract {
   registerType<
@@ -351,6 +362,8 @@ export class ActionsPlugin implements Plugin<
   private setupContract?: PluginSetupContract;
   private isCatalogFeatureFlagEnabled = false;
   private connectorCatalogFeatureFlagSubscription?: Subscription;
+  private agentExtensions?: AgentExtensions;
+  private customConnectorTypeSyncSubscription?: Subscription;
   private connectorCatalog?: ConnectorCatalogHandle;
   private catalogReady: Promise<void> = Promise.resolve();
   // Request paths wait on this instead of catalogReady. It resolves at ready or after CATALOG_REQUEST_WAIT_MS.
@@ -677,6 +690,7 @@ export class ActionsPlugin implements Plugin<
     }
 
     const connectorCatalog = this.startConnectorCatalog(core);
+    this.startAgentExtensions(core);
     this.connectorCatalogFeatureFlagSubscription = core.featureFlags
       .getBooleanValue$(ACTIONS_CONNECTOR_CATALOG_ENABLED_FLAG, false)
       .subscribe((isCatalogEnabled: boolean) => {
@@ -770,6 +784,7 @@ export class ActionsPlugin implements Plugin<
           await this.clientLeasePool.evict(connectorId);
         },
         securityService: core.security,
+        agentExtensions: this.agentExtensions,
       });
     };
 
@@ -1172,6 +1187,7 @@ export class ActionsPlugin implements Plugin<
       await this.clientLeasePool.evict(connectorId);
     };
     const waitForCatalog = () => this.catalogRequestWait;
+    const getAgentExtensions = () => this.agentExtensions;
 
     return async function actionsRouteHandlerContext(context, request) {
       const [coreStart, pluginsStart] = await core.getStartServices();
@@ -1239,6 +1255,7 @@ export class ActionsPlugin implements Plugin<
               getCurrentUserProfileIdFromRequest(requestWithAuth, pluginsStart.security, logger),
             evictClientPool,
             securityService: coreStart.security,
+            agentExtensions: getAgentExtensions(),
           });
         },
         listTypes: (featureId?: string) => {
@@ -1272,6 +1289,58 @@ export class ActionsPlugin implements Plugin<
     this.catalogReady = handle.ready;
     this.catalogRequestWait = this.createCatalogRequestWait(isEnabled, handle.ready);
     return handle;
+  }
+
+  /**
+   * Turns on what agents can do with connectors: settings per connector and connector types that
+   * users approve. Needs the connector catalog, because a custom type is registered like one.
+   */
+  private startAgentExtensions(core: CoreStart): void {
+    if (!this.actionsConfig.catalog.enabled) {
+      return;
+    }
+    const { setupContract, actionTypeRegistry, logger } = this;
+    const esClient = core.elasticsearch.client.asInternalUser;
+    const customTypes = createCustomConnectorTypeService({
+      storage: createCustomConnectorTypeStorage({ esClient, logger }),
+      registry: actionTypeRegistry!,
+      buildType: ({ connectorId, version, yaml }) => {
+        if (!setupContract) {
+          throw new Error('The actions plugin setup contract is not available.');
+        }
+        return buildTypeFromStoredSpec(
+          { connectorId, version, yaml, contentHash: '', catalogVersion: 'custom' },
+          setupContract
+        );
+      },
+      logger,
+    });
+    this.agentExtensions = {
+      settings: createConnectorAgentSettingsService({
+        storage: createConnectorAgentSettingsStorage({ esClient, logger }),
+      }),
+      customTypes,
+    };
+
+    // Registers the approved types at start and then picks up the ones other nodes approve.
+    this.customConnectorTypeSyncSubscription = timer(0, CUSTOM_CONNECTOR_TYPE_SYNC_INTERVAL_MS)
+      .pipe(
+        exhaustMap(async () => {
+          try {
+            const registered = await customTypes.registerApproved();
+            if (registered > 0) {
+              logger.info(`Registered ${registered} custom connector type(s).`);
+            }
+          } catch (error) {
+            logger.warn(
+              `Could not register the approved custom connector types: ${
+                error instanceof Error ? error.message : error
+              }`
+            );
+          }
+        })
+      )
+      .subscribe();
   }
 
   private createCatalogRequestWait(isEnabled: boolean, ready: Promise<void>): Promise<void> {
@@ -1408,6 +1477,8 @@ export class ActionsPlugin implements Plugin<
     this.isCatalogFeatureFlagEnabled = false;
     this.isStopping = true;
     this.connectorCatalog?.stop();
+    this.customConnectorTypeSyncSubscription?.unsubscribe();
+    this.customConnectorTypeSyncSubscription = undefined;
     this.clearCatalogRequestWaitTimer();
     if (this.licenseState) {
       this.licenseState.clean();

@@ -50,6 +50,8 @@ interface ListOpts {
 export class ActionTypeRegistry {
   private readonly taskManager: TaskManagerSetupContract;
   private readonly actionTypes: Map<string, ActionType> = new Map();
+  // Types a user approved for one space. Every other type is available in every space.
+  private readonly spaceScopes: Map<string, string> = new Map();
   private readonly taskRunnerFactory: TaskRunnerFactory;
   private readonly actionsConfigUtils: ActionsConfigurationUtilities;
   private readonly licenseState: ILicenseState;
@@ -70,6 +72,37 @@ export class ActionTypeRegistry {
    */
   public has(id: string) {
     return this.actionTypes.has(id);
+  }
+
+  /**
+   * Limits an action type to one space. Connectors of the type can then be created and the type
+   * listed only in that space.
+   */
+  public setSpaceScope(id: string, spaceId: string): void {
+    this.spaceScopes.set(id, spaceId);
+  }
+
+  /**
+   * Returns false for a type that is limited to another space than the given one.
+   */
+  public isAvailableInSpace(id: string, spaceId: string): boolean {
+    const scope = this.spaceScopes.get(id);
+    return scope === undefined || scope === spaceId;
+  }
+
+  /**
+   * Throws the error of an unknown type for a type that is limited to another space, so a space
+   * cannot tell that another space has a type.
+   */
+  public ensureAvailableInSpace(id: string, spaceId: string): void {
+    if (!this.isAvailableInSpace(id, spaceId)) {
+      throw Boom.badRequest(
+        i18n.translate('xpack.actions.actionTypeRegistry.get.missingActionTypeErrorMessage', {
+          defaultMessage: 'Action type "{id}" is not registered.',
+          values: { id },
+        })
+      );
+    }
   }
 
   /**

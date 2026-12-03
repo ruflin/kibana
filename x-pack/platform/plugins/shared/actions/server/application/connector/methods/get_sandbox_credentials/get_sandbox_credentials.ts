@@ -11,6 +11,8 @@ import type { ActionsClientContext } from '../../../../actions_client';
 import { getConnectorAuth } from '../../lib/get_connector_auth';
 import { hasSandboxCapableAuth } from '../../lib/is_sandbox_capable_connector';
 import { getConnectorSandboxHosts } from '../../lib/get_connector_sandbox_hosts';
+import type { ConnectorAgentSettings } from '../../../../lib/agent_extensions';
+import { getContextSpaceId, narrowHostsByAccessRules } from '../../../../lib/agent_extensions';
 import type { GetSandboxCredentialsOptions, ResolvedSandboxCredentials } from './types';
 
 const getSelectedAuthTypeId = (secrets: Record<string, unknown>): string | undefined => {
@@ -34,8 +36,23 @@ export async function getSandboxCredentials(
   context: ActionsClientContext,
   { id: connectorId }: GetSandboxCredentialsOptions
 ): Promise<ResolvedSandboxCredentials> {
+  // What the user lets agents do with this connector. A connector without settings keeps the
+  // access it had before the settings existed.
+  const resolved: { agentSettings?: ConnectorAgentSettings } = {};
   const { actionTypeId, actionType, authMode, config, validatedSecrets, profileUid } =
-    await getConnectorAuth(context, connectorId);
+    await getConnectorAuth(context, connectorId, {
+      beforeSecrets: async (resolvedActionTypeId) => {
+        resolved.agentSettings = await context.agentExtensions?.settings.get(
+          getContextSpaceId(context),
+          connectorId
+        );
+        if (resolved.agentSettings && !resolved.agentSettings.directApiAccess) {
+          throw new Error(
+            `Unable to get sandbox credentials for connector "${connectorId}" (${resolvedActionTypeId}): direct API access is off for this connector, agents may only use its actions`
+          );
+        }
+      },
+    });
 
   if (isSystemAction(context, connectorId) || actionType.isSystemActionType) {
     throw new Error(
@@ -64,12 +81,19 @@ export async function getSandboxCredentials(
   }
 
   // Fail closed: the credential proxy sends a secret with no hosts to any host.
-  const hosts = getConnectorSandboxHosts({
+  const connectorHosts = getConnectorSandboxHosts({
     actionType,
     config,
     connectorId,
     logger: context.logger,
   });
+  // The proxy knows hosts only, so the access rules narrow the hosts here. Paths and methods are
+  // enforced by whoever receives the rules with the credentials.
+  const { agentSettings } = resolved;
+  const accessRules = agentSettings?.accessMode === 'rules' ? agentSettings.accessRules : undefined;
+  const hosts = accessRules
+    ? narrowHostsByAccessRules(connectorHosts, accessRules)
+    : connectorHosts;
   if (hosts.length === 0) {
     throw new Error(
       `Unable to get sandbox credentials for connector "${connectorId}" (${actionTypeId}): it has no valid sandbox hosts. ` +
@@ -113,5 +137,6 @@ export async function getSandboxCredentials(
     config,
     headers,
     hosts,
+    ...(accessRules ? { accessRules } : {}),
   };
 }

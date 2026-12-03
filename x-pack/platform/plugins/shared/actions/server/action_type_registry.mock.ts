@@ -10,6 +10,9 @@ import type { ActionTypeRegistryContract } from './types';
 const createActionTypeRegistryMock = () => {
   const mocked: jest.Mocked<ActionTypeRegistryContract> = {
     has: jest.fn(),
+    setSpaceScope: jest.fn(),
+    isAvailableInSpace: jest.fn().mockReturnValue(true),
+    ensureAvailableInSpace: jest.fn(),
     register: jest.fn(),
     get: jest.fn(),
     list: jest.fn(),

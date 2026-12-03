@@ -1945,6 +1945,60 @@ describe('delete()', () => {
       expect(callOrder).toEqual(['deleteConnectorTokens', 'soDelete']);
     });
 
+    describe('agent settings', () => {
+      const createClientWithSettings = (remove: jest.Mock) =>
+        new ActionsClient({
+          logger,
+          actionTypeRegistry,
+          authTypeRegistry,
+          unsecuredSavedObjectsClient,
+          scopedClusterClient,
+          kibanaIndices,
+          inMemoryConnectors: [],
+          actionExecutor,
+          bulkExecutionEnqueuer,
+          request,
+          spaceId: 'space-a' as never,
+          authorization: authorization as unknown as ActionsAuthorization,
+          connectorTokenClient,
+          getEventLogClient,
+          encryptedSavedObjectsClient,
+          isESOCanEncrypt,
+          getAxiosInstanceWithAuth,
+          agentExtensions: { settings: { remove } as never, customTypes: {} as never },
+        });
+
+      test('removes them with the connector, so a connector created later with the same id does not inherit them', async () => {
+        const remove = jest.fn().mockResolvedValue(undefined);
+
+        await createClientWithSettings(remove).delete({ id: '1' });
+
+        expect(remove).toHaveBeenCalledWith('space-a', '1');
+      });
+
+      test('does not remove them when the connector cannot be deleted', async () => {
+        const remove = jest.fn();
+        unsecuredSavedObjectsClient.delete.mockRejectedValueOnce(new Error('cannot delete'));
+
+        await expect(createClientWithSettings(remove).delete({ id: '1' })).rejects.toThrow(
+          'cannot delete'
+        );
+
+        expect(remove).not.toHaveBeenCalled();
+      });
+
+      test('still deletes the connector when the settings cannot be removed', async () => {
+        const remove = jest.fn().mockRejectedValue(new Error('cluster down'));
+
+        await createClientWithSettings(remove).delete({ id: '1' });
+
+        expect(unsecuredSavedObjectsClient.delete).toHaveBeenCalledWith('action', '1');
+        expect(logger.error).toHaveBeenCalledWith(
+          'Failed to delete the agent settings of connector "1": cluster down'
+        );
+      });
+    });
+
     test('does not delete a signing key record when connector signing keys are disabled', async () => {
       await actionsClient.delete({ id: '1' });
 

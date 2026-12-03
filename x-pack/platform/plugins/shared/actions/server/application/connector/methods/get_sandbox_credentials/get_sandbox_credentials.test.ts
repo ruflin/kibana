@@ -554,6 +554,107 @@ describe('getSandboxCredentials()', () => {
     });
   });
 
+  describe('agent settings', () => {
+    const getSettings = jest.fn();
+    const settingsFor = (overrides: Record<string, unknown>) => ({
+      connectorId: defaultConnectorId,
+      directApiAccess: true,
+      accessMode: 'allow_all',
+      accessRules: [],
+      learning: false,
+      userContext: '',
+      memory: '',
+      ...overrides,
+    });
+    const createClientWithSettings = (
+      overrides: Partial<ConstructorParameters<typeof ActionsClient>[0]> = {}
+    ) =>
+      createClient({
+        agentExtensions: {
+          settings: { get: getSettings } as never,
+          customTypes: {} as never,
+        },
+        ...overrides,
+      });
+
+    beforeEach(() => {
+      unsecuredSavedObjectsClient.get.mockResolvedValue(actionTypeIdFromSavedObjectMock());
+    });
+
+    it("keeps today's access for a connector without stored settings", async () => {
+      getSettings.mockResolvedValue(settingsFor({}));
+
+      const result = await createClientWithSettings().getSandboxCredentials({
+        id: defaultConnectorId,
+      });
+
+      expect(result.hosts).toEqual(['example.com']);
+      expect(result).not.toHaveProperty('accessRules');
+    });
+
+    it('reads the settings of the space the client works in', async () => {
+      getSettings.mockResolvedValue(settingsFor({}));
+
+      await createClientWithSettings({ spaceId: asSpaceId('space-a') }).getSandboxCredentials({
+        id: defaultConnectorId,
+      });
+
+      expect(getSettings).toHaveBeenCalledWith('space-a', defaultConnectorId);
+    });
+
+    it('refuses a connector with direct API access off before reading any secret', async () => {
+      getSettings.mockResolvedValue(settingsFor({ directApiAccess: false }));
+
+      await expect(
+        createClientWithSettings().getSandboxCredentials({ id: defaultConnectorId })
+      ).rejects.toThrow('direct API access is off for this connector');
+      expect(encryptedSavedObjectsClient.getDecryptedAsInternalUser).not.toHaveBeenCalled();
+    });
+
+    it('returns the access rules and keeps the host the rules allow', async () => {
+      const accessRules = [
+        { effect: 'allow', url: 'https://example.com/api/deployments/*', methods: ['GET'] },
+      ];
+      getSettings.mockResolvedValue(settingsFor({ accessMode: 'rules', accessRules }));
+
+      const result = await createClientWithSettings().getSandboxCredentials({
+        id: defaultConnectorId,
+      });
+
+      expect(result.hosts).toEqual(['example.com']);
+      expect(result.accessRules).toEqual(accessRules);
+    });
+
+    it('fails closed when the rules allow none of the connector hosts', async () => {
+      getSettings.mockResolvedValue(
+        settingsFor({
+          accessMode: 'rules',
+          accessRules: [{ effect: 'allow', url: 'https://other.example/*', methods: ['GET'] }],
+        })
+      );
+
+      await expect(
+        createClientWithSettings().getSandboxCredentials({ id: defaultConnectorId })
+      ).rejects.toThrow('has no valid sandbox hosts');
+    });
+
+    it('ignores the stored rules while the access mode is allow all', async () => {
+      getSettings.mockResolvedValue(
+        settingsFor({
+          accessMode: 'allow_all',
+          accessRules: [{ effect: 'allow', url: 'https://other.example/*', methods: ['GET'] }],
+        })
+      );
+
+      const result = await createClientWithSettings().getSandboxCredentials({
+        id: defaultConnectorId,
+      });
+
+      expect(result.hosts).toEqual(['example.com']);
+      expect(result).not.toHaveProperty('accessRules');
+    });
+  });
+
   describe('stack connector sandbox hooks', () => {
     const httpConnectorTypeId = 'test.http-sandbox';
 

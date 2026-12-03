@@ -14,6 +14,7 @@ import { connectorAuthStatusRoute } from './connector/auth_status';
 import { listTypesRoute } from './connector/list_types';
 import { listTypesWithSystemRoute } from './connector/list_types_system';
 import { getConnectorSpecRoute } from './connector/get_spec';
+import { connectorAgentSettingsRoutes, customConnectorTypeRoutes } from './agent_extensions';
 import type { ILicenseState } from '../lib';
 import type { ActionsRequestHandlerContext } from '../types';
 import { createConnectorRoute } from './connector/create';
@@ -62,6 +63,10 @@ export function defineRoutes(opts: RouteOptions) {
 
   if (actionsConfigUtils.isConnectorSigningKeysEnabled()) {
     connectorPublicKeysRoutes(opts);
+  }
+  if (actionsConfigUtils.isCatalogEnabled()) {
+    connectorAgentSettingsRoutes(router, licenseState);
+    customConnectorTypeRoutes(router, licenseState);
   }
   createConnectorRoute(router, licenseState, actionsConfigUtils);
   deleteConnectorRoute(router, licenseState);
